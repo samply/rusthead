@@ -63,7 +63,7 @@ fn hash_file(path: &Path) -> anyhow::Result<String> {
         }
         hash.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::utils::to_hex(&hash.finalize()))
 }
 
 struct Container(String);
