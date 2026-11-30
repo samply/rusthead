@@ -157,7 +157,7 @@ fn fingerprint_file(root: &Path, path: &Path, result: &mut Fingerprints) -> anyh
     }
     let contents =
         fs::read(&full).with_context(|| format!("Cannot fingerprint {}", full.display()))?;
-    result.insert(key, format!("{:x}", Sha256::digest(contents)));
+    result.insert(key, crate::utils::to_hex(&Sha256::digest(contents)));
     Ok(())
 }
 

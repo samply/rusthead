@@ -16,6 +16,10 @@ pub fn capitalize_first_letter(s: &str) -> String {
         .collect()
 }
 
+pub fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn secret_from_rng<const N: usize>(rng: &mut impl rand::Rng) -> String {
     const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ\
                             abcdefghijklmnopqrstuvwxyz\
