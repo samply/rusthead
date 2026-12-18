@@ -28,7 +28,7 @@ impl Installation {
         script(&root.join("bin/id"), "test -f \"$INSTALL_TEST_ROOT/user\"");
         script(
             &root.join("bin/useradd"),
-            "echo useradd >> \"$INSTALL_TEST_ROOT/log\"\ntouch \"$INSTALL_TEST_ROOT/user\"",
+            "echo \"useradd $*\" >> \"$INSTALL_TEST_ROOT/log\"\ntouch \"$INSTALL_TEST_ROOT/user\"",
         );
         script(&root.join("bin/usermod"), ":");
         script(&root.join("bin/chown"), ":");
@@ -158,7 +158,12 @@ fn repeated_install_preserves_repository_and_private_key() {
     }
     let root = installation.temp.path();
     let log = fs::read_to_string(root.join("log")).unwrap();
-    assert_eq!(log.lines().filter(|line| *line == "useradd").count(), 1);
+    assert_eq!(
+        log.lines()
+            .filter(|line| *line == "useradd -r -M -g docker -N bridgehead")
+            .count(),
+        1
+    );
     assert_eq!(log.lines().filter(|line| *line == "enroll").count(), 1);
     assert!(log.contains(root.join("site with spaces/custom.toml").to_str().unwrap()));
     let managed = root.join("site with spaces/.rusthead/bin/rusthead");
