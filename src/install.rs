@@ -52,9 +52,31 @@ pub fn install(
             .run()
             .context("Failed to ensure bridgehead belongs to the docker group")?;
     } else {
-        cmd!("useradd", "-M", "-g", "docker", "-N", "bridgehead")
+        // -r assigns a system UID (below UID_MIN), so that login managers don't offer
+        // the service account to users at the login screen.
+        cmd!("useradd", "-r", "-M", "-g", "docker", "-N", "bridgehead")
             .run()
             .context("Failed to create bridgehead user (the docker group must exist)")?;
+    }
+    match write_accounts_service_override(Path::new("/var/lib/AccountsService/users")) {
+        Ok(changed) if changed => {
+            // AccountsService re-reads its user overrides on (re)start only. Best-effort:
+            // an inactive or missing daemon means no login manager needs the change now.
+            match cmd!("systemctl", "try-restart", "accounts-daemon.service")
+                .stdout_null()
+                .stderr_null()
+                .unchecked()
+                .run()
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => println!("Warning: could not restart accounts-daemon: {error}"),
+            }
+        }
+        Ok(_) => {}
+        // The override only hides the service account from login managers; failing to
+        // write it must not abort an otherwise complete installation.
+        Err(error) => println!("Warning: {error:#}"),
     }
     cmd!("chown", "-R", "-h", "bridgehead:docker", &conf.path)
         .run()
@@ -135,6 +157,36 @@ pub fn install(
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+// GDM and LightDM's GTK greeter offer the users known to AccountsService for login.
+// Marking the bridgehead service account as a system account hides it from their login
+// screens; AccountsService reads per-user overrides from its users directory.
+//
+// SDDM and Plasma Login Manager read /etc/passwd directly and ignore that file; for them
+// only the system UID from 'useradd -r' hides the account.
+//
+// Returns whether the override file had to be created or changed.
+fn write_accounts_service_override(users_directory: &Path) -> anyhow::Result<bool> {
+    if !users_directory.is_dir() {
+        // Nothing to write to. Managers without AccountsService (SDDM, Plasma Login
+        // Manager) are covered by the system UID from 'useradd -r' instead.
+        return Ok(false);
+    }
+    let path = users_directory.join("bridgehead");
+    if fs::read_to_string(&path).is_ok_and(|contents| {
+        contents
+            .lines()
+            .any(|line| line.trim() == "SystemAccount=true")
+    }) {
+        return Ok(false);
+    }
+    fs::write(
+        &path,
+        "[User]\n# Added by rusthead: bridgehead is a service account, not a login user.\nSystemAccount=true\n",
+    )
+    .with_context(|| format!("Failed to write {}", path.display()))?;
+    Ok(true)
 }
 
 fn install_binary(conf: &Config, source: &Path) -> anyhow::Result<PathBuf> {
@@ -514,6 +566,52 @@ mod tests {
         assert_eq!(
             fs::metadata(&root).unwrap().permissions().mode() & 0o2020,
             0o2020
+        );
+    }
+
+    #[test]
+    fn accounts_service_override_hides_the_user_and_is_idempotent() {
+        let temp = tempfile::tempdir().unwrap();
+        let users = temp.path().join("users");
+        // Without an AccountsService users directory there is nothing to write to.
+        assert!(!write_accounts_service_override(&users).unwrap());
+        assert!(!users.exists());
+
+        fs::create_dir_all(&users).unwrap();
+        assert!(write_accounts_service_override(&users).unwrap());
+        let override_file = users.join("bridgehead");
+        assert!(
+            fs::read_to_string(&override_file)
+                .unwrap()
+                .contains("SystemAccount=true")
+        );
+        // A re-run must not rewrite the file, so the daemon is not restarted again.
+        let modified = fs::metadata(&override_file).unwrap().modified().unwrap();
+        assert!(!write_accounts_service_override(&users).unwrap());
+        assert_eq!(
+            fs::metadata(&override_file).unwrap().modified().unwrap(),
+            modified
+        );
+
+        // An override that already hides the user keeps its additional keys.
+        fs::write(
+            &override_file,
+            "[User]\nIcon=dialog-password\nSystemAccount=true\n",
+        )
+        .unwrap();
+        assert!(!write_accounts_service_override(&users).unwrap());
+        assert_eq!(
+            fs::read_to_string(&override_file).unwrap(),
+            "[User]\nIcon=dialog-password\nSystemAccount=true\n"
+        );
+
+        // An override without the system account flag is replaced by ours.
+        fs::write(&override_file, "[User]\nIcon=dialog-password\n").unwrap();
+        assert!(write_accounts_service_override(&users).unwrap());
+        assert!(
+            fs::read_to_string(&override_file)
+                .unwrap()
+                .contains("SystemAccount=true")
         );
     }
 }
